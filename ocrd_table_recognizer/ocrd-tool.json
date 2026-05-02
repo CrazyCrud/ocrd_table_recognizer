@@ -2,7 +2,7 @@
   "version": "0.1.0",
   "git_url": "",
   "tools": {
-    "ocrd-tables": {
+    "ocrd-table-recognizer": {
       "executable": "ocrd-table-recognizer",
       "description": "Fuse column regions and TextLine elements into TextRegion elements representing cells using KNN",
       "steps": [
