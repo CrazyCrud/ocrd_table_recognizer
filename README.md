@@ -2,7 +2,7 @@
 
 > ocrd_table_recognizer is an OCR‑D module that tries to conduct table structures by combining column as well as text line detection results.
 
-**TextLine** as well as column elements (**TextRegion with the custom attribute set to "column"**) can be generated using the [YOLO extension of OCRD-D](https://github.com/CrazyCrud/ocrd_yolo).
+**TextLine** as well as column elements (**TextRegion with the custom attribute set to "column"**) can be generated using the [YOLO extension of OCR-D](https://github.com/CrazyCrud/ocrd_yolo).
        
 _Disclaimer_: Work in progeress
 
