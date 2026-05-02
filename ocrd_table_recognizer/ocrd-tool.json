@@ -1,0 +1,25 @@
+{
+  "version": "0.1.0",
+  "git_url": "",
+  "tools": {
+    "ocrd-tables": {
+      "executable": "ocrd-table-recognizer",
+      "description": "Fuse column regions and TextLine elements into TextRegion elements representing cells using KNN",
+      "steps": [
+        "layout/segmentation/region"
+      ],
+      "categories": [
+        "Layout analysis"
+      ],
+      "input_file_grp_cardinality": 2,
+      "output_file_grp_cardinality": 1,
+      "parameters": {
+        "k": {
+          "type": "number",
+          "default": 0,
+          "description": "k parameter. If 0, it will be computed based on the number of all data points."
+        }
+      }
+    }
+  }
+}
