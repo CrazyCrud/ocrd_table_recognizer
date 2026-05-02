@@ -45,7 +45,7 @@ def str_to_coords(coords_str: str) -> List[Tuple[int, int]]:
         coords = coords_str.split()
         return [tuple(map(int, xy.split(','))) for xy in coords]
     except Exception as e:
-        raise ValueError(f"Error parsing coordinates: {e}")
+        raise ValueError(f"Error parsing coordinates {e}")
 
 
 def coords_to_str(coords: List[Tuple[int, int]]) -> str:

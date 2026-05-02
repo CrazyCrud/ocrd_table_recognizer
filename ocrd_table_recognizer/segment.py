@@ -354,7 +354,7 @@ def build_table(columns_to_textlines: Dict[str, Tuple[TextRegionType, List[TextL
         for column_id, (column, _) in columns_to_textlines.items():
             column_coords = column.get_Coords()
             if column_coords is None or not column_coords.get_points():
-                raise ValueError("Column has no valid coordinates")
+                raise ValueError(f"Column {column_id} has no valid coordinates")
 
             column_points = str_to_coords(column_coords.get_points())
             column_polygon = Polygon(column_points)
@@ -485,7 +485,7 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                 y_min_header = header_bounds[1]
                 y_max_header = header_bounds[3]
             except Exception as e:
-                print(f"{page_id}: Error calculating bounds for header: {e}")
+                print(f"{page_id}: Error calculating bounds for header {e}")
                 continue
         else:
             columns_to_textlines = allocate_lines_to_columns(columns, textlines)
