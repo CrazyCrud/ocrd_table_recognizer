@@ -1,3 +1,5 @@
+# @ai-generated model="Devstral-2-123B-Instruct-2512"
+
 ARG DOCKER_BASE_IMAGE=ocrd/core-cuda-torch:2024
 FROM ${DOCKER_BASE_IMAGE}
 
