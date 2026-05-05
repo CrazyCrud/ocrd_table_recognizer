@@ -176,12 +176,14 @@ def allocate_header_to_columns(columns: List[TextRegionType], header: TextRegion
     header_coords = header.get_Coords()
     header_polygon = None
     if header_coords is None or not header_coords.get_points():
+        print("Header coords are not valid")
         return column_to_textlines, []
 
     try:
         header_points = str_to_coords(header_coords.get_points())
         header_polygon = Polygon(header_points)
     except Exception:
+        print("Header polygon couldn't be constructed")
         return column_to_textlines, []
 
     # Filter TexLines to include only those within the header bounds
@@ -200,6 +202,8 @@ def allocate_header_to_columns(columns: List[TextRegionType], header: TextRegion
 
     # Identify spanning TexLines
     spanning_textlines = []
+
+    print(f"Header has {len(filtered_textlines)} textlines")
 
     for textline in filtered_textlines:
         textline_coords = textline.get_Coords()
@@ -238,7 +242,7 @@ def allocate_header_to_columns(columns: List[TextRegionType], header: TextRegion
         column, textlines = column_to_textlines[column_id]
         textlines.sort(key=lambda textline: min(point[1] for point in str_to_coords(textline.get_Coords().get_points())))
         column_to_textlines[column_id] = (column, textlines)
-
+    print(f"Of these are {len(spanning_textlines)} spanning textlines")
     return column_to_textlines, spanning_textlines
 
 
@@ -463,14 +467,16 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
 
         # Get header if it exists
         header = None
-        for region in tbl_in_cols.get_TextRegion() or []:
-            if region.get_custom() and "header" in region.get_custom().lower():
+        for region in tbl_in_cols.get_TextRegion():
+            if region.get_type() and "header" in region.get_type().lower():
+                print("Header region is present in column document")
                 header = region
                 break
 
         # Allocate lines to columns
         if header:
-            columns_to_textlines, spanning_textlines = allocate_header_to_columns(columns, header, textlines)
+            # Returns textlines within the header
+            columns_to_textlines_header, spanning_textlines = allocate_header_to_columns(columns, header, textlines)
 
             # Get header bounds
             header_coords = header.get_Coords()
@@ -484,12 +490,14 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                 header_bounds = header_polygon.bounds
                 y_min_header = header_bounds[1]
                 y_max_header = header_bounds[3]
+                print(f"Header y-min is {y_min_header} and y-max is {y_max_header}")
             except Exception as e:
                 print(f"{page_id}: Error calculating bounds for header {e}")
                 continue
         else:
-            columns_to_textlines = allocate_lines_to_columns(columns, textlines)
             spanning_textlines = []
+
+        columns_to_textlines = allocate_lines_to_columns(columns, textlines)
         
         # Build rows
         rows = build_graph_via_knn(columns_to_textlines, k)
@@ -510,8 +518,8 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
 
             # Iterate columns for header cells
             for column_id in column_order:
-                if column_id in columns_to_textlines:
-                    column, textlines = columns_to_textlines[column_id]
+                if column_id in columns_to_textlines_header:
+                    column, textlines = columns_to_textlines_header[column_id]
                 else:
                     column = next(c for c in columns if c.id == column_id)
                     textlines = []
@@ -530,6 +538,7 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                 # Set coordinates to match column x-bounds and header y-bounds
                 column_coords = column.get_Coords()
                 if column_coords is not None and column_coords.get_points():
+                    print("Add TextRegion as header cell")
                     column_points = str_to_coords(column_coords.get_points())
                     x_coords = [point[0] for point in column_points]
                     x_min = min(x_coords)
@@ -563,7 +572,7 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                     x_mins = []
                     x_maxs = []
                     for col_id in textline.spanning_column_ids:
-                        column = columns_to_textlines[col_id][0]
+                        column = columns_to_textlines_header[col_id][0]
                         column_coords = column.get_Coords()
                         if column_coords is not None and column_coords.get_points():
                             column_points = str_to_coords(column_coords.get_points())
