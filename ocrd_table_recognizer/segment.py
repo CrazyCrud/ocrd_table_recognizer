@@ -17,7 +17,7 @@ class OcrdTableRecognizer(Processor):
 
     @property
     def executable(self) -> str:
-        return "ocrd-tables"
+        return "ocrd-table-recognizer"
 
     def setup(self):
         self.params = dict(self.parameter or {})
