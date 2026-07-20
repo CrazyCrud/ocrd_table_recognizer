@@ -6,10 +6,10 @@ from ocrd_models.ocrd_page import (
 )
 import numpy as np
 from sklearn.neighbors import NearestNeighbors
-from shapely.geometry import Polygon, Point
+from shapely.geometry import Polygon, Point, box
 from .helpers import poly_from_coords, coords_to_str, str_to_coords, get_bounds, calculate_centroid
 from collections import defaultdict
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 
 class OcrdTableRecognizer(Processor):
@@ -28,6 +28,7 @@ class OcrdTableRecognizer(Processor):
         input_pcgts[1]: PageXML with textlines
         Return a new PageXML
         """
+
         assert len(input_pcgts) == 2, "Expect exactly 2 input PageXML files (columns, lines)"
         cols_doc, lines_doc = input_pcgts
 
@@ -74,14 +75,24 @@ def get_columns(
     col_regions: List[Tuple[float, float]] = []
 
     if tbl_in_cols is not None:
+        min_column_width = 50  # TODO: Make dynamic
         for child in tbl_in_cols.get_TextRegion() or []:
             if isinstance(child, TextRegionType):
-                cust = (child.get_custom() or "").lower()
+                # cust = (child.get_custom() or "").lower()
+                cust = (child.get_type() or "").lower()
                 if "column" in cust:
                     cpoly = poly_from_coords(child.get_Coords())
                     inter = cpoly.intersection(tbl_poly)
                     if not inter.is_empty and inter.area > 0:
-                        col_regions.append(child)
+                        # Check for width
+                        min_x, _, max_x, _ = inter.bounds
+                        column_width = max_x - min_x
+                        if column_width > min_column_width:
+                            col_regions.append(child)
+                    else:
+                        print("No intersection between column and table")
+                else:
+                    print(f"'column' is not found in custom attributes, instead it is {cust}")
 
     return col_regions
 
@@ -127,7 +138,8 @@ def allocate_lines_to_columns(columns: List[TextRegionType], textlines: List[Tex
             textline_coords = textline.get_Coords()
             if textline_coords is None or not textline_coords.get_points():
                 continue
-
+            
+            # Check if the centroid of a TextLine falls within a column region.
             try:
                 textline_points = str_to_coords(textline_coords.get_points())
                 textline_polygon = Polygon(textline_points)
@@ -136,6 +148,7 @@ def allocate_lines_to_columns(columns: List[TextRegionType], textlines: List[Tex
                 if column_polygon.contains(textline_centroid):
                     column_to_textlines[column.id][1].append(textline)
             except Exception:
+                print("Couldn't detect the centroid of a textline")
                 continue
 
     # Sort TexLines top to bottom
@@ -152,99 +165,74 @@ def allocate_header_to_columns(columns: List[TextRegionType], header: TextRegion
     Allocate header textlines to columns, identifying spanning textlines.
     Returns (column_to_textlines, spanning_textlines).
     """
-    
-    # Sort columns from left to right
+
+    # TODO: Textlines are not included in the final header cells as columns don't reach into the header
+    # Currently, each header cell contains every TextLine that is within the specific column
+    # 2026-05-07: Got solved, but needs testing...
+
     columns = sort_columns_left_to_right(columns)
 
-    # Create the final dict
-    column_to_textlines = {column.id: (column, []) for column in columns}
+    column_to_textlines: Dict[str, Tuple[TextRegionType, List[TextLineType]]] = {
+        col.id: (col, []) for col in columns
+    }
 
-    # Calculate column bounds
-    column_polygons = {}
-    for column in columns:
-        column_coords = column.get_Coords()
-        if column_coords is None or not column_coords.get_points():
-            continue
-
-        try:
-            column_points = str_to_coords(column_coords.get_points())
-            column_polygons[column.id] = Polygon(column_points)
-        except Exception:
-            continue
+    # Compute horizontal bounds of each column
+    column_x_bounds: Dict[str, Tuple[float, float]] = {}
+    for col in columns:
+        col_coords = col.get_Coords()
+        if col_coords is None or not col_coords.get_points():
+            raise ValueError(f"Column {col.id} has no valid coordinates")
+        pts = str_to_coords(col_coords.get_points())
+        xs = [p[0] for p in pts]
+        column_x_bounds[col.id] = (min(xs), max(xs))
 
     # Calculate header bounds
-    header_coords = header.get_Coords()
-    header_polygon = None
-    if header_coords is None or not header_coords.get_points():
-        print("Header coords are not valid")
+    hdr_coords = header.get_Coords()
+    if hdr_coords is None or not hdr_coords.get_points():
+        print("Header coordinates are not valid")
         return column_to_textlines, []
 
-    try:
-        header_points = str_to_coords(header_coords.get_points())
-        header_polygon = Polygon(header_points)
-    except Exception:
-        print("Header polygon couldn't be constructed")
-        return column_to_textlines, []
+    header_polygon = Polygon(str_to_coords(hdr_coords.get_points()))
 
-    # Filter TexLines to include only those within the header bounds
-    filtered_textlines = []
+    spanning_textlines: List[TextLineType] = []
+
     for textline in textlines:
         textline_coords = textline.get_Coords()
         if textline_coords is None or not textline_coords.get_points():
+            print("Textline has no coords")
             continue
-        try:
-            textline_points = str_to_coords(textline_coords.get_points())
-            textline_polygon = Polygon(textline_points)
-            if header_polygon.contains(textline_polygon):
-                filtered_textlines.append(textline)
-        except Exception:
+        textline_polygon = Polygon(str_to_coords(textline_coords.get_points()))
+        if not header_polygon.contains(textline_polygon):
+            print("Textline polygon couldn't be computed")
             continue
 
-    # Identify spanning TexLines
-    spanning_textlines = []
+        textline_x_min, _, textline_x_max, _ = get_bounds(textline)
+        textline_width = textline_x_max - textline_x_min
 
-    print(f"Header has {len(filtered_textlines)} textlines")
+        overlapping_columns: List[str] = []
+        for col_id, (col_x_min, col_x_max) in column_x_bounds.items():
+            overlap_len = max(0.0, min(textline_x_max, col_x_max) - max(textline_x_min, col_x_min))
+            # Keep the column, if the overlap covers 50% of the line width.
+            if overlap_len >= 0.5 * textline_width:
+                overlapping_columns.append(col_id)
 
-    for textline in filtered_textlines:
-        textline_coords = textline.get_Coords()
-        if textline_coords is None or not textline_coords.get_points():
-            continue
+        if len(overlapping_columns) == 1:
+            col_id = overlapping_columns[0]
+            col_obj, current = column_to_textlines[col_id]
+            column_to_textlines[col_id] = (col_obj, current + [textline])
+        elif len(overlapping_columns) > 1:
+            # TODO: Handle spanning TextLine elements in a better way
+            textline.custom = 'spanning'
+            # Create a new attribute in order to set the span when createn the TextRegion elements
+            textline.spanning_column_ids = overlapping_columns
+            spanning_textlines.append(textline)
 
-        try:
-            textline_points = str_to_coords(textline_coords.get_points())
-            textline_polygon = Polygon(textline_points)
-            textline_area = textline_polygon.area
+    for col_id, (col_obj, textline_list) in column_to_textlines.items():
+        # Sort TextLine elements from top to bottom
+        textline_list.sort(key=lambda t: min(p[1] for p in str_to_coords(t.get_Coords().get_points())))
+        column_to_textlines[col_id] = (col_obj, textline_list)
 
-            # Check if the TextLine spans multiple columns
-            spanning_column_ids = []
-            for column_id, column_polygon in column_polygons.items():
-                intersection = textline_polygon.intersection(column_polygon)
-                if not intersection.is_empty:
-                    intersection_area = intersection.area
-                    if intersection_area >= 0.25 * textline_area:
-                        spanning_column_ids.append(column_id)
-
-            if len(spanning_column_ids) > 1:
-                # Mark the TextLine as spanning
-                textline.custom = "spanning_header"
-                textline.spanning_column_ids = spanning_column_ids
-                spanning_textlines.append(textline)
-            else:
-                # Allocate the TextLine to the single column
-                if len(spanning_column_ids) == 1:
-                    column_id = spanning_column_ids[0]
-                    column_to_textlines[column_id][1].append(textline)
-        except Exception:
-            continue
-
-    # Sort the textlines from top to bottom based on the minimum y-coordinate
-    for column_id in column_to_textlines:
-        column, textlines = column_to_textlines[column_id]
-        textlines.sort(key=lambda textline: min(point[1] for point in str_to_coords(textline.get_Coords().get_points())))
-        column_to_textlines[column_id] = (column, textlines)
-    print(f"Of these are {len(spanning_textlines)} spanning textlines")
     return column_to_textlines, spanning_textlines
-
 
 def build_graph_via_knn(columns_to_textlines: Dict[str, Tuple[TextRegionType, List[TextLineType]]], k: int = 3) -> List[Tuple[float, List[int], List[TextLineType]]]:
     """
@@ -267,6 +255,7 @@ def build_graph_via_knn(columns_to_textlines: Dict[str, Tuple[TextRegionType, Li
                 index_to_textline[index] = textline
                 index += 1
             except ValueError:
+                print("Couldn't compute centroid for textline")
                 continue
     
     rows = []
@@ -275,6 +264,7 @@ def build_graph_via_knn(columns_to_textlines: Dict[str, Tuple[TextRegionType, Li
         # Return empty rows
         return rows
 
+    # Used Mistral to calculate k
     y_coords = np.array([data[0] for data in textline_data])
     n = len(textline_data)
     if k == 0:
@@ -308,8 +298,74 @@ def build_graph_via_knn(columns_to_textlines: Dict[str, Tuple[TextRegionType, Li
     return rows
 
 
+def _get_overlap(row1_min: float, row1_max: float, row2_min: float, row2_max: float) -> float:
+    """
+    Compute the overlap of two rows using shapely.
+    """
+    # See https://stackoverflow.com/a/16691908/1035322
+    inter_len = max(0, min(row1_max, row2_max) - max(row1_min, row2_min))
+
+    # Lengths of the two intervals
+    len_a = row1_max - row1_min
+    len_b = row2_max - row2_min
+
+    if len_a == 0 or len_b == 0:
+        return 0.0
+
+    # Fraction of the smaller interval
+    return inter_len / min(len_a, len_b)
+
+
+def _merge_overlapping_rows(rows: List[Dict[str, Any]], overlap_threshold: float = 0.80) -> List[Dict[str, Any]]:
+    """
+    Postprocessing step to merge overlapping rows.
+    """
+
+    if not rows:
+        return []
+
+    merged_rows = []
+
+    print(f"Trying to merge {len(rows)} rows ...")
+
+    for cur in rows:
+        if not merged_rows:
+            merged_rows.append(cur)
+            continue
+
+        prev = merged_rows[-1]
+
+        # Compute the overlap.
+        overlap = _get_overlap(prev['y_min_row'], prev['y_max_row'],
+                               cur['y_min_row'], cur['y_max_row'])
+        
+        print(f"Overlap is {overlap}")
+
+        if overlap >= overlap_threshold:
+            print("Merge")
+            new_y_min = min(prev['y_min_row'], cur['y_min_row'])
+            new_y_max = max(prev['y_max_row'], cur['y_max_row'])
+
+            new_textlines = prev['textlines'] + cur['textlines']
+
+            new_avg_y = (prev['avg_y'] + cur['avg_y']) / 2.0
+
+            merged_rows[-1] = {
+                'avg_y'    : new_avg_y,
+                'y_min_row': new_y_min,
+                'y_max_row': new_y_max,
+                'textlines': new_textlines
+            }
+        else:
+            merged_rows.append(cur)
+
+    print(f"{len(merged_rows)} are left")
+
+    return merged_rows
+
+
 def build_table(columns_to_textlines: Dict[str, Tuple[TextRegionType, List[TextLineType]]],
-               rows: List[Tuple[float, List[int], List[TextLineType]]]):
+               rows: List[Tuple[float, List[int], List[TextLineType]]], overlap_threshold: float = 0.70):
     """
     Build the final table structure containing TextLine elements wihtin cells as well as row boundaries.
     """
@@ -329,13 +385,19 @@ def build_table(columns_to_textlines: Dict[str, Tuple[TextRegionType, List[TextL
             y_mins.append(y_min)
             y_maxs.append(y_max)
 
-        # Set the y-boundaries according to the maximum values of TextLine elements
+        scaled_height = (max(y_maxs) - min(y_mins)) * 0.85  # Shrink the cell height
+        y_min_row = avg_y - scaled_height / 2.0
+        y_max_row = avg_y + scaled_height / 2.0
+
+        # Set the y-boundaries according to the maximum values of TextLine elements.
         rows_boundaries.append({
             'avg_y': avg_y,
-            'y_min_row': min(y_mins),
-            'y_max_row': max(y_maxs),
+            'y_min_row': y_min_row,
+            'y_max_row': y_max_row,
             'textlines': textlines
         })
+
+    rows_boundaries = _merge_overlapping_rows(rows_boundaries, overlap_threshold=overlap_threshold)
 
     # Map TextLine elements to columns.
     textline_to_column = {}
@@ -413,31 +475,24 @@ def build_table(columns_to_textlines: Dict[str, Tuple[TextRegionType, List[TextL
     return table_structure
 
 
-def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, page_id: str):
-    """
-    Main function.
-    """
-
+def recognize_tables(cols_doc: PcGtsType,
+                    lines_doc: PcGtsType,
+                    params: dict,
+                    page_id: str) -> PcGtsType:
     k = int(params.get("k", 0))
-    # If k is equal 0, it will be computed later on.
 
     page_cols: PageType = cols_doc.get_Page()
-
-    # Create output document from the lines PageXML document.
-    out_doc = lines_doc
+    out_doc = lines_doc 
     out_page = out_doc.get_Page()
 
     tables = out_page.get_TableRegion() or []
     if not tables:
         print(f"{page_id}: No tables found")
         return out_doc
-    
-    # Iterate tables
+
     for tbl in tables:
         tbl_id = getattr(tbl, "id", "tbl")
         tbl_poly = poly_from_coords(tbl.get_Coords())
-        x1t, y1t, x2t, y2t = tbl_poly.bounds
-
         print(f"{page_id}: Processing table {tbl_id}")
 
         tbl_in_cols = None
@@ -445,104 +500,113 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
             if col_tbl.id == tbl_id:
                 tbl_in_cols = col_tbl
                 break
-
         if not tbl_in_cols:
             print(f"{page_id}: No corresponding table found in columns xml document")
             continue
 
-        # Get columns
         columns = get_columns(tbl_in_cols, tbl_poly)
         if not columns:
             print(f"{page_id}: No columns found in table")
             continue
 
-        # Get TextLines
-        textlines = []
-        for region in tbl.get_TextRegion() or []:
-            textlines.extend(region.get_TextLine() or [])
+        columns = sort_columns_left_to_right(columns)
 
-        if not textlines:
+        all_textlines: List[TextLineType] = []
+        for region in tbl.get_TextRegion() or []:
+            all_textlines.extend(region.get_TextLine() or [])
+        if not all_textlines:
             print(f"{page_id}: No textlines found in table")
             continue
-
-        # Get header if it exists
+        
+        # Header has type set to "header"
         header = None
         for region in tbl_in_cols.get_TextRegion():
             if region.get_type() and "header" in region.get_type().lower():
-                print("Header region is present in column document")
                 header = region
                 break
+        
+        # It's neccessary to distinguish header and body textlines, as header doesn't include any columns.
+        header_textlines: List[TextLineType] = []
+        body_textlines:   List[TextLineType] = []
 
-        # Allocate lines to columns
         if header:
-            # Returns textlines within the header
-            columns_to_textlines_header, spanning_textlines = allocate_header_to_columns(columns, header, textlines)
-
-            # Get header bounds
             header_coords = header.get_Coords()
-            if header_coords is None or not header_coords.get_points():
+            if not header_coords or not header_coords.get_points():
                 print(f"{page_id}: Header has no valid coordinates")
                 continue
+            
+            header_polygon = Polygon(str_to_coords(header_coords.get_points()))
 
-            try:
-                header_points = str_to_coords(header_coords.get_points())
-                header_polygon = Polygon(header_points)
-                header_bounds = header_polygon.bounds
-                y_min_header = header_bounds[1]
-                y_max_header = header_bounds[3]
-                print(f"Header y-min is {y_min_header} and y-max is {y_max_header}")
-            except Exception as e:
-                print(f"{page_id}: Error calculating bounds for header {e}")
-                continue
+            # TODO: Set header width to the width of the table
+            # Get left and right columns and adapt the header poly as well as coords, but keep the top and bottom coords.
+            tbl_x_min, tbl_y_min, tbl_x_max, tbl_y_max = tbl_poly.bounds
+            hdr_x_min, hdr_y_min, hdr_x_max, hdr_y_max = header_polygon.bounds
+            
+            new_header_coords = CoordsType()
+            new_header_coords.set_points(coords_to_str([
+                (tbl_x_min, hdr_y_min),
+                (tbl_x_max, hdr_y_min),
+                (tbl_x_max, hdr_y_max),
+                (tbl_x_min, hdr_y_max)
+            ]))
+            header.set_Coords(new_header_coords)
+            header_polygon = Polygon(str_to_coords(new_header_coords.get_points()))
+
+            # header_polygon = Polygon(str_to_coords(header_coords.get_points()))
+
+            # Separate header and body textlines
+            for textline in all_textlines:
+                textline_coords = textline.get_Coords()
+                if not textline_coords or not textline_coords.get_points():
+                    continue
+                textline_poly = Polygon(str_to_coords(textline_coords.get_points()))
+                if header_polygon.contains(textline_poly):
+                    header_textlines.append(textline)
+                else:
+                    body_textlines.append(textline)
+
+            y_min_header, y_max_header = header_polygon.bounds[1], header_polygon.bounds[3]
         else:
-            spanning_textlines = []
+            body_textlines = all_textlines
+            y_min_header = y_max_header = None
 
-        columns_to_textlines = allocate_lines_to_columns(columns, textlines)
-        
-        # Build rows
-        rows = build_graph_via_knn(columns_to_textlines, k)
+        if header:
+            header_columns, spanning_textlines = allocate_header_to_columns(
+                columns, header, header_textlines)
+        else:
+            header_columns, spanning_textlines = {}, []
 
-        # Build table structure
-        table_structure = build_table(columns_to_textlines, rows)
+        body_columns = allocate_lines_to_columns(columns, body_textlines)
 
-        # Clear all TextRegions
+        rows = build_graph_via_knn(body_columns, k)
+        table_structure = build_table(body_columns, rows)
+
         tbl.set_TextRegion([])
 
-        # Add header cells if header exists
-        # TODO: Header construction needs more work ... 
         text_region_idx = 0
         if header:
-            column_order = [col.id for col in columns]
-            current_col_idx = 0
+            # Get the column order so the indices are correct
+            sorted_cols = sort_columns_left_to_right(columns)
+            column_order = [c.id for c in sorted_cols]
             row_idx = 0
 
-            # Iterate columns for header cells
-            for column_id in column_order:
-                if column_id in columns_to_textlines_header:
-                    column, textlines = columns_to_textlines_header[column_id]
-                else:
-                    column = next(c for c in columns if c.id == column_id)
-                    textlines = []
+            for col_idx, col_id in enumerate(column_order):
+                column, header_textlines = header_columns.get(col_id, (None, []))
 
-                # Create a TextRegion element for header cell
                 text_region = TextRegionType()
                 text_region.id = f"{tbl_id}_region_{text_region_idx:04d}_TextRegion"
 
-                # Create cell role
                 role = RolesType(TableCellRole=TableCellRoleType(
-                    rowIndex=int(row_idx),
-                    columnIndex=int(current_col_idx)
+                    rowIndex=row_idx,
+                    columnIndex=col_idx
                 ))
                 text_region.set_Roles(role)
 
-                # Set coordinates to match column x-bounds and header y-bounds
-                column_coords = column.get_Coords()
-                if column_coords is not None and column_coords.get_points():
-                    print("Add TextRegion as header cell")
-                    column_points = str_to_coords(column_coords.get_points())
-                    x_coords = [point[0] for point in column_points]
-                    x_min = min(x_coords)
-                    x_max = max(x_coords)
+                # Set TextRegion bounds using column as well as header bounds
+                if column and column.get_Coords():
+                    col_pts = str_to_coords(column.get_Coords().get_points())
+                    x_min = min(p[0] for p in col_pts)
+                    x_max = max(p[0] for p in col_pts)
 
                     coords = CoordsType()
                     coords.set_points(coords_to_str([
@@ -553,72 +617,65 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                     ]))
                     text_region.set_Coords(coords)
 
-                # Add textlines to header cell
-                for textline in textlines:
+                # Associate TextLine elements with the specific header cell
+                for textline in header_textlines:
                     new_textline = TextLineType()
                     new_textline.id = textline.id
                     new_textline.set_Coords(textline.get_Coords())
                     text_region.add_TextLine(new_textline)
 
                 tbl.add_TextRegion(text_region)
-
-                current_col_idx += 1
                 text_region_idx += 1
 
-            # Handle spanning header textlines
+            # Spanning header lines
+            spanning_col_idx = len(column_order)
             for textline in spanning_textlines:
-                if hasattr(textline, 'spanning_column_ids'):
-                    # Calculate the x-bounds of the spanning columns
-                    x_mins = []
-                    x_maxs = []
-                    for col_id in textline.spanning_column_ids:
-                        column = columns_to_textlines_header[col_id][0]
-                        column_coords = column.get_Coords()
-                        if column_coords is not None and column_coords.get_points():
-                            column_points = str_to_coords(column_coords.get_points())
-                            x_coords = [point[0] for point in column_points]
-                            x_mins.append(min(x_coords))
-                            x_maxs.append(max(x_coords))
+                # This attribute has been set beforehand
+                if not hasattr(textline, "spanning_column_ids"):
+                    continue
 
-                    if x_mins and x_maxs:
-                        x_min = min(x_mins)
-                        x_max = max(x_maxs)
+                # Horizontal bounds that cover all spanned columns
+                x_mins, x_maxs = [], []
+                for col_id in textline.spanning_column_ids:
+                    # Columns are stored in the body columns
+                    col_element = body_columns[col_id][0]
+                    col_points = str_to_coords(col_element.get_Coords().get_points())
+                    x_mins.append(min(p[0] for p in col_points))
+                    x_maxs.append(max(p[0] for p in col_points))
 
-                        # Create a TextRegion element for the spanning header
-                        textregion_id = f"{tbl_id}_region_{text_region_idx:04d}_TextRegion"
-                        text_region = TextRegionType()
-                        text_region.id = textregion_id
+                x_min = min(x_mins)
+                x_max = max(x_maxs)
 
-                        # Create cell role spanning multiple columns
-                        role = RolesType(TableCellRole=TableCellRoleType(
-                            rowIndex=int(row_idx),
-                            columnIndex=int(current_col_idx),
-                            colSpan=len(textline.spanning_column_ids)
-                        ))
-                        text_region.set_Roles(role)
+                text_region = TextRegionType()
+                text_region.id = f"{tbl_id}_region_{text_region_idx:04d}_TextRegion"
 
-                        # Set coordinates
-                        coords = CoordsType()
-                        coords.set_points(coords_to_str([
-                            (x_min, y_min_header),
-                            (x_max, y_min_header),
-                            (x_max, y_max_header),
-                            (x_min, y_max_header)
-                        ]))
-                        text_region.set_Coords(coords)
+                role = RolesType(TableCellRole=TableCellRoleType(
+                    rowIndex=row_idx,
+                    columnIndex=spanning_col_idx,
+                    colSpan=len(textline.spanning_column_ids)
+                ))
+                text_region.set_Roles(role)
 
-                        # Add the spanning TextLine
-                        new_textline = TextLineType()
-                        new_textline.id = textline.id
-                        new_textline.set_Coords(textline.get_Coords())
-                        text_region.add_TextLine(new_textline)
+                coords = CoordsType()
+                coords.set_points(coords_to_str([
+                    (x_min, y_min_header),
+                    (x_max, y_min_header),
+                    (x_max, y_max_header),
+                    (x_min, y_max_header)
+                ]))
+                text_region.set_Coords(coords)
 
-                        tbl.add_TextRegion(text_region)
+                new_textline = TextLineType()
+                new_textline.id = textline.id
+                new_textline.set_Coords(textline.get_Coords())
+                text_region.add_TextLine(new_textline)
 
-                        current_col_idx += len(textline.spanning_column_ids)
-                        text_region_idx += 1
+                tbl.add_TextRegion(text_region)
 
-        # Add body cells of non-header rows
+                spanning_col_idx += len(textline.spanning_column_ids)
+                text_region_idx += 1
+
+        # Non header rows
         for row_info in table_structure:
             y_min_row = row_info['row_boundary']['y_min_row']
             y_max_row = row_info['row_boundary']['y_max_row']
@@ -627,21 +684,19 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                 column_idx = cell['column_index']
                 x_min_column = cell['x_min_column']
                 x_max_column = cell['x_max_column']
-                row_idx = cell['row_index'] + (1 if header else 0)  # Adjust row index if header exists
 
-                # Create cell role
+                # Increase the row index if a header is present
+                row_idx = cell['row_index'] + (1 if header else 0)
+
                 role = RolesType(TableCellRole=TableCellRoleType(
-                    rowIndex=int(row_idx),
-                    columnIndex=int(column_idx),
+                    rowIndex=row_idx,
+                    columnIndex=column_idx,
                 ))
 
-                # Create TextRegion
-                textregion_id = f"{tbl_id}_region_{text_region_idx:04d}_TextRegion"
                 text_region = TextRegionType()
-                text_region.id = textregion_id
+                text_region.id = f"{tbl_id}_region_{text_region_idx:04d}_TextRegion"
                 text_region.set_Roles(role)
 
-                # Set coordinates of TextRegion
                 coords = CoordsType()
                 coords.set_points(coords_to_str([
                     (x_min_column, y_min_row),
@@ -660,7 +715,6 @@ def recognize_tables(cols_doc: PcGtsType, lines_doc: PcGtsType, params: dict, pa
                     text_region.add_TextLine(new_textline)
 
                 tbl.add_TextRegion(text_region)
-
                 text_region_idx += 1
 
     return out_doc
