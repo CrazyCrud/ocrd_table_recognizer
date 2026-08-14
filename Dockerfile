@@ -10,8 +10,8 @@ LABEL \
     maintainer="https://ocr-d.de/en/contact" \
     org.opencontainers.image.title="ocrd-table-recognizer" \
     org.opencontainers.image.description="OCR-D processor: fuse YOLO columns and textlines into table cells via KNN" \
-    org.opencontainers.image.source="https://github.com/CrazyCrud/ocrd-table-recognizer" \
-    org.opencontainers.image.documentation="https://github.com/CrazyCrud/ocrd-table-recognizer" \
+    org.opencontainers.image.source="" \
+    org.opencontainers.image.documentation="" \
     org.opencontainers.image.revision=$VCS_REF \
     org.opencontainers.image.created=$BUILD_DATE \
     org.opencontainers.image.vendor="DFG-Funded Initiative for OCR-D"
